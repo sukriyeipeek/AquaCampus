@@ -257,7 +257,8 @@ def campus(d, base, t, hour, level, pump_on, outflow, mains_ok=True, hot=False, 
     pipe(d, [(855, RT[3]), (855, 822), (TRUNK[3] + 40, 822)], rain_out, t, tone=PURPLE)
     tank_shape(d, *RT, rain_level, t, c("ECFDF5"), c("5EEAD4"), c("99F6E4"), 24)
     text(d, 822, 548, "Yağmur suyu", 17, WHITE, True, "ma")
-    text(d, 822, 570, "içilmez", 17, c("D8B4FE"), True, "ma")
+    rect(d, 784, 568, 860, 592, c("7E22CE"), r=8)
+    text(d, 822, 571, "içilmez", 17, WHITE, True, "ma")
     if not mains_ok:
         line(d, [(140, 742), (190, 797)], RED, 9)
         line(d, [(190, 742), (140, 797)], RED, 9)
@@ -436,7 +437,7 @@ def s_rain(p, t):
         y0 = lerp(-240, 170, k)
         X = 1000
         rect(d, X, y0, X + 640, y0 + 170, WHITE, r=20, outline=c("CBD5E1"), w=2)
-        if p < 0.5:
+        if p < 0.6:
             text(d, X + 30, y0 + 20, "Hava tahmini: akşam şiddetli yağış", 26, INK, True)
             text(d, X + 30, y0 + 70, "Yağmur deposu boşaltılıyor", 26, c("7E22CE"), True)
             text(d, X + 30, y0 + 112, "→ mor boruyla WC ve sulamaya", 24, c("475569"))
