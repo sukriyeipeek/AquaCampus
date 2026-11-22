@@ -104,8 +104,8 @@ SKY = [(0, "080E26", "19234A"), (5, "141E46", "3C3C6E"), (6.5, "5A78BE", "FAB48C
 _sky = {}
 
 
-def sky(hour, hot=False):
-    key = (round(hour, 2), hot)
+def sky(hour, hot=False, rain=0.0):
+    key = (round(hour, 2), hot, round(rain, 2))
     if key in _sky:
         return _sky[key]
     for (h0, t0, b0), (h1, t1, b1) in zip(SKY, SKY[1:]):
@@ -115,6 +115,10 @@ def sky(hour, hot=False):
             break
     if hot:
         bot = (bot * 0.6 + np.array(c("FDBA74")) * 0.4)
+    if rain > 0:
+        r = rain * 0.75
+        top = top * (1 - r) + np.array((40, 48, 62)) * r
+        bot = bot * (1 - r) + np.array((80, 90, 105)) * r
     g = np.linspace(0, 1, H * SS)[:, None]
     col = (top[None, :] * (1 - g) + bot[None, :] * g).astype(np.uint8)
     img = np.repeat(col[:, None, :], W * SS, axis=1)
@@ -135,6 +139,10 @@ def daylight(hour):
 
 # ---------- kampus ----------
 STARS = np.random.default_rng(3).uniform([0, 0], [W, 380], (70, 2))
+YURT, REVIR, LAB = (960, 360, 1230, 800), (1290, 520, 1490, 800), (1550, 460, 1860, 800)
+RT = (790, 600, 920, 760)           # yagmur suyu deposu (icme suyundan ayri)
+TRUNK = [760, 1095, 1390, 1705]     # icme suyu hatti: depo -> yurt -> revir -> lab
+PURPLE = (c("7E22CE"), c("D8B4FE"), c("C084FC"))
 
 
 def person(d, x, y, col, ph):
@@ -146,15 +154,19 @@ def person(d, x, y, col, ph):
     line(d, [(x, y - 40), (x + sw * 0.8, y - 24)], col, 4)
 
 
-def pipe(d, pts, flowing, t, col=WATER, dead=False):
-    line(d, pts, c("64748B") if not dead else c("475569"), 16)
-    line(d, pts, c("CBD5E1") if not dead else c("334155"), 10)
+def pipe(d, pts, flowing, t, col=WATER, dead=False, tone=None):
+    outer, inner = (c("64748B"), c("CBD5E1")) if tone is None else tone[:2]
+    if dead:
+        outer, inner = c("475569"), c("334155")
+    line(d, pts, outer, 16)
+    line(d, pts, inner, 10)
     if not flowing:
         return
+    if tone is not None:
+        col = tone[2]
     for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
         L = math.hypot(x1 - x0, y1 - y0)
-        off = (t * 160) % 40
-        s = off
+        s = (t * 160) % 40
         while s < L:
             e = min(s + 18, L)
             line(d, [(x0 + (x1 - x0) * s / L, y0 + (y1 - y0) * s / L),
@@ -162,94 +174,127 @@ def pipe(d, pts, flowing, t, col=WATER, dead=False):
             s += 40
 
 
-def building(d, x0, y0, x1, y1, body, lit, cols, rows, label):
+def win_rect(b, cols, rows, i, j):
+    x0, y0, x1, y1 = b
+    gw, gh = (x1 - x0) / cols, (y1 - y0 - 40) / rows
+    return (x0 + i * gw + gw * 0.22, y0 + 20 + j * gh + gh * 0.2,
+            x0 + (i + 1) * gw - gw * 0.22, y0 + 20 + (j + 1) * gh - gh * 0.25)
+
+
+def building(d, b, body, lit, cols, rows):
+    x0, y0, x1, y1 = b
     rect(d, x0, y0, x1, y1, body)
     rect(d, x0 - 8, y0 - 14, x1 + 8, y0, mix(body, (0, 0, 0), 0.25))
     win = mix(c("BFDBFE"), c("FDE68A"), lit)
-    gw, gh = (x1 - x0) / cols, (y1 - y0 - 40) / rows
     for i in range(cols):
         for j in range(rows):
-            if (i * 7 + j * 3) % 5 == 0 and lit > 0.5:
-                wc = mix(c("1E293B"), win, 0.25)
-            else:
-                wc = win
-            rect(d, x0 + i * gw + gw * 0.22, y0 + 20 + j * gh + gh * 0.2, x0 + (i + 1) * gw - gw * 0.22,
-                 y0 + 20 + (j + 1) * gh - gh * 0.25, wc, r=3)
-    text(d, (x0 + x1) / 2, y1 + 22, label, 24, WHITE, True, "ma")
+            wc = mix(c("1E293B"), win, 0.25) if ((i * 7 + j * 3) % 5 == 0 and lit > 0.5) else win
+            rect(d, *win_rect(b, cols, rows, i, j), wc, r=3)
+
+
+def tank_shape(d, x0, y0, x1, y1, level, t, body, water, top, label_sz):
+    rect(d, x0, y0, x1, y1, body)
+    fy = y1 - (y1 - y0) * level
+    wob = math.sin(t * 3) * 3
+    rect(d, x0, fy + wob, x1, y1, water)
+    ell(d, (x0 + x1) / 2, fy + wob, (x1 - x0) / 2, 12, top)
+    ell(d, (x0 + x1) / 2, y0, (x1 - x0) / 2, 14, c("CBD5E1"), outline=c("64748B"), w=3)
+    rect(d, x0, y0, x1, y1, None, outline=c("64748B"), w=4)
+    yy = (y0 + fy) / 2 if level < 0.8 else y0 + 34
+    text(d, (x0 + x1) / 2, yy, f"%{level * 100:.0f}", label_sz, INK, True, "mm")
 
 
 def campus(d, base, t, hour, level, pump_on, outflow, mains_ok=True, hot=False, people=None,
-           tank_label=True, out_mask=(True, True, True)):
-    dl = daylight(hour)
+           tank_label=True, out_mask=(True, True, True), rain_level=0.7, rain_out=False, raining=0.0,
+           flood=0.0, flash=False):
+    dl = daylight(hour) * (1 - 0.45 * raining)
     lit = 1 - dl
-    if dl < 0.6:
+    if dl < 0.6 and raining < 0.3:
         for i, (sx, sy) in enumerate(STARS):
             a = (1 - dl / 0.6) * (0.5 + 0.5 * math.sin(t * 2 + i))
             ell(d, sx, sy, 2.2, 2.2, mix(c("19234A"), WHITE, a))
-    # gunes / ay
-    if 5.5 <= hour <= 19.5:
-        a = (hour - 5.5) / 14
-        sx, sy = lerp(150, 1770, a), 420 - math.sin(a * math.pi) * 330
-        r = 70 if hot else 52
-        if hot:
-            for k in range(12):
-                ang = k * math.pi / 6 + t * 0.4
-                line(d, [(sx + math.cos(ang) * 85, sy + math.sin(ang) * 85),
-                         (sx + math.cos(ang) * 115, sy + math.sin(ang) * 115)], c("FBBF24"), 7)
-        ell(d, sx, sy, r, r, c("FDE047") if not hot else c("FB923C"))
-    else:
-        ell(d, 1380, 230, 42, 42, c("E2E8F0"))
-        ell(d, 1398, 218, 38, 38, mix(c("080E26"), c("19234A"), 0.3))
+    if raining < 0.3:
+        if 5.5 <= hour <= 19.5:
+            a = (hour - 5.5) / 14
+            sx, sy = lerp(150, 1770, a), 420 - math.sin(a * math.pi) * 330
+            r = 70 if hot else 52
+            if hot:
+                for k in range(12):
+                    ang = k * math.pi / 6 + t * 0.4
+                    line(d, [(sx + math.cos(ang) * 85, sy + math.sin(ang) * 85),
+                             (sx + math.cos(ang) * 115, sy + math.sin(ang) * 115)], c("FBBF24"), 7)
+            ell(d, sx, sy, r, r, c("FDE047") if not hot else c("FB923C"))
+        else:
+            ell(d, 1380, 230, 42, 42, c("E2E8F0"))
+            ell(d, 1398, 218, 38, 38, mix(c("080E26"), c("19234A"), 0.3))
+    if raining > 0:
+        cy = lerp(-160, 90, ease(raining * 1.5))
+        ccol = mix(c("94A3B8"), c("334155"), raining)
+        for k, (cx, rx) in enumerate([(300, 220), (700, 260), (1150, 240), (1600, 280)]):
+            ell(d, cx + math.sin(t * 0.3 + k) * 20, cy + (k % 2) * 30, rx, 70, ccol)
+            ell(d, cx + 120 + math.sin(t * 0.3 + k) * 20, cy - 30 + (k % 2) * 30, rx * 0.6, 60, ccol)
+    if flash:
+        line(d, [(1250, 120), (1210, 220), (1260, 230), (1200, 360)], c("FEF9C3"), 7)
     gcol = mix(c("1F3A1F"), c("4D7C0F") if not hot else c("A16207"), dl)
     rect(d, 0, 800, W, H, gcol)
     rect(d, 0, 800, W, 812, mix(gcol, (0, 0, 0), 0.2))
     # binalar
-    building(d, 880, 360, 1190, 800, mix(c("334155"), c("94A3B8"), dl), lit, 5, 7, "Yurt")
-    building(d, 1250, 520, 1480, 800, mix(c("475569"), c("E2E8F0"), dl), lit, 3, 4, "Revir")
-    rect(d, 1343, 545, 1387, 557, RED)
-    rect(d, 1359, 529, 1371, 573, RED)
-    building(d, 1540, 460, 1860, 800, mix(c("3F3F46"), c("A1A1AA"), dl), lit, 5, 5, "Laboratuvar")
-    # borular
+    building(d, YURT, mix(c("334155"), c("94A3B8"), dl), lit, 5, 7)
+    building(d, REVIR, mix(c("475569"), c("E2E8F0"), dl), lit, 3, 4)
+    rect(d, 1368, 545, 1412, 557, RED)
+    rect(d, 1384, 529, 1396, 573, RED)
+    building(d, LAB, mix(c("3F3F46"), c("A1A1AA"), dl), lit, 5, 5)
+    # icme suyu borulari
     pipe(d, [(0, 770), (330, 770)], pump_on and mains_ok, t, dead=not mains_ok)
     pipe(d, [(450, 770), (560, 770)], pump_on and mains_ok, t)
-    branches = [[(760, 785), (1035, 785), (1035, 800)], [(1035, 785), (1365, 785), (1365, 800)],
-                [(1365, 785), (1700, 785), (1700, 800)]]
-    for b, m in zip(branches, out_mask):
-        pipe(d, b, outflow and m, t)
+    for i in range(3):
+        pipe(d, [(TRUNK[i], 785), (TRUNK[i + 1], 785)], outflow and any(out_mask[i:]), t)
+        pipe(d, [(TRUNK[i + 1], 785), (TRUNK[i + 1], 800)], outflow and out_mask[i], t)
+    # yagmur suyu: oluk -> ayri depo -> mor boru (yalniz WC/sulama)
+    pipe(d, [(965, 368), (905, 368), (905, RT[1])], raining > 0.2, t, col=c("7DD3FC"))
+    line(d, [(RT[0] + 15, RT[3]), (RT[0] + 15, 800)], c("475569"), 6)
+    line(d, [(RT[2] - 15, RT[3]), (RT[2] - 15, 800)], c("475569"), 6)
+    pipe(d, [(855, RT[3]), (855, 822), (TRUNK[3] + 40, 822)], rain_out, t, tone=PURPLE)
+    tank_shape(d, *RT, rain_level, t, c("ECFDF5"), c("5EEAD4"), c("99F6E4"), 24)
+    text(d, 822, 548, "Yağmur suyu", 17, WHITE, True, "ma")
+    text(d, 822, 570, "içilmez", 17, c("D8B4FE"), True, "ma")
     if not mains_ok:
-        text(d, 60, 715, "Şebeke", 24, c("CBD5E1"), True)
         line(d, [(140, 742), (190, 797)], RED, 9)
         line(d, [(190, 742), (140, 797)], RED, 9)
-    else:
-        text(d, 40, 715, "Şebeke", 24, WHITE, True)
     # pompa
     rect(d, 330, 715, 450, 825, c("1E3A5F"), r=12)
     ell(d, 390, 770, 36, 36, c("0F172A"))
-    ang0 = t * 9 if pump_on and mains_ok else 0.3
+    run = pump_on and mains_ok
+    ang0 = t * 9 if run else 0.3
     for k in range(4):
         a = ang0 + k * math.pi / 2
-        line(d, [(390, 770), (390 + math.cos(a) * 30, 770 + math.sin(a) * 30)], WATER if pump_on else GREY, 6)
-    ell(d, 435, 728, 7, 7, GREEN if (pump_on and mains_ok) else c("64748B"))
-    text(d, 390, 840, "Pompa", 24, WHITE, True, "ma")
-    # depo
+        line(d, [(390, 770), (390 + math.cos(a) * 30, 770 + math.sin(a) * 30)], WATER if run else GREY, 6)
+    ell(d, 435, 728, 7, 7, GREEN if run else c("64748B"))
+    # icme suyu deposu
     x0, x1, y0, y1 = 560, 760, 430, 800
-    rect(d, x0, y0, x1, y1, c("E2E8F0"))
-    fy = y1 - (y1 - y0) * level
-    wob = math.sin(t * 3) * 4
-    rect(d, x0, fy + wob, x1, y1, WATER)
-    ell(d, (x0 + x1) / 2, fy + wob, (x1 - x0) / 2, 14, c("7DD3FC"))
-    ell(d, (x0 + x1) / 2, y0, (x1 - x0) / 2, 16, c("CBD5E1"), outline=c("64748B"), w=3)
-    rect(d, x0, y0, x1, y1, None, outline=c("64748B"), w=4)
+    tank_shape(d, x0, y0, x1, y1, level, t, c("E2E8F0"), WATER, c("7DD3FC"), 38)
     ry = y1 - (y1 - y0) * 0.18
     for xx in range(x0, x1, 24):
         line(d, [(xx, ry), (xx + 12, ry)], RED, 4)
-    text(d, x1 + 10, ry - 14, "rezerv", 20, c("FCA5A5"), True)
+    text(d, x0 - 10, ry - 14, "rezerv", 20, c("FCA5A5"), True, "ra")
     if tank_label:
-        text(d, (x0 + x1) / 2, (y0 + fy) / 2 if level < 0.85 else y0 + 40, f"%{level * 100:.0f}", 38,
-             INK if level < 0.85 else NAVY, True, "mm")
         text(d, (x0 + x1) / 2, 360, "İçme suyu deposu · 100 m³", 22, WHITE, True, "ma")
     for p in people or []:
         person(d, *p)
+    if raining > 0:
+        for k in range(int(220 * raining)):
+            yy = (k * 89 + t * 1100) % 900
+            xx = (k * 173 + yy * 0.25) % W
+            line(d, [(xx, yy), (xx + 5, yy + 22)], c("CBD5E1"), 2)
+    if flood > 0:
+        ys = lerp(890, 790, flood)
+        pts = [(x, ys + math.sin(x / 60 + t * 3) * 5) for x in range(0, W + 20, 20)] + [(W, H), (0, H)]
+        d.polygon([(x * SS, y * SS) for x, y in pts], fill=c("4B6B85"))
+    # etiketler en ustte
+    text(d, 40, 715, "Şebeke", 24, WHITE if mains_ok else c("CBD5E1"), True)
+    text(d, 390, 840, "Pompa", 24, WHITE, True, "ma")
+    for b, name in [(YURT, "Yurt"), (REVIR, "Revir"), (LAB, "Laboratuvar")]:
+        text(d, (b[0] + b[2]) / 2, 836, name, 24, WHITE, True, "ma")
 
 
 def hud(d, day, clock, tariff):
@@ -300,7 +345,7 @@ def s_title(p, t):
     drop(d, 960, 300 - (1 - k) * 60, 60, mix(NAVY, WATER, k))
     text(d, 960, 420, "AquaVault AI", 96, mix(NAVY, WHITE, seg(p, 0.15, 0.45)), True, "ma")
     text(d, 960, 545, "Kampüs Depo, Pompa ve Kriz Yönetimi", 44, mix(NAVY, c("BAE6FD"), seg(p, 0.3, 0.6)), False, "ma")
-    text(d, 960, 640, "Bir kampüste sıradan bir hafta", 32, mix(NAVY, c("CBD5E1"), seg(p, 0.45, 0.75)), False, "ma")
+    text(d, 960, 640, "Bir kampüste bir hafta", 32, mix(NAVY, c("CBD5E1"), seg(p, 0.45, 0.75)), False, "ma")
     text(d, 960, 1000, "Triocean · Water AI Hackathon 2026", 26, mix(NAVY, c("93C5FD"), seg(p, 0.5, 0.8)), True, "ma")
     return im
 
@@ -327,14 +372,15 @@ def s_morning(p, t):
         ppl.append((x, 905 - 60, col, t * 8 + i))
     campus(d, im, t, hour, lerp(0.86, 0.60, p), False, True, people=None)
     for x, y, col, ph in ppl:
-        if x > 1190:
+        if x > 1240:
             person(d, x, 798, col, ph)
     # dus: yurdun bir penceresinde Elif'in dusu
-    rect(d, 1005, 562, 1065, 600, c("FEF3C7"), r=3)
-    line(d, [(1022, 566), (1048, 566)], c("475569"), 4)
-    for k in range(6):
-        yy = 572 + ((t * 60 + k * 9) % 26)
-        line(d, [(1024 + k * 4, yy), (1024 + k * 4, yy + 4)], WATER_D, 2)
+    wx0, wy0, wx1, wy1 = win_rect(YURT, 5, 7, 2, 3)
+    rect(d, wx0, wy0, wx1, wy1, c("FEF3C7"), r=3)
+    line(d, [(wx0 + 6, wy0 + 4), (wx1 - 6, wy0 + 4)], c("475569"), 4)
+    for k in range(5):
+        yy = wy0 + 8 + ((t * 60 + k * 9) % (wy1 - wy0 - 12))
+        line(d, [(wx0 + 8 + k * 4, yy), (wx0 + 8 + k * 4, yy + 4)], WATER_D, 2)
     hud(d, "Salı", fmt_h(hour), "gunduz")
     caption(d, p, "08:00. Elif duşa giriyor.",
             "Sabah yoğunluğu gece doldurulan depodan karşılanır. Pompa pahalı saatte beklemede; "
@@ -347,7 +393,7 @@ def s_hot(p, t):
     im = canvas_img(sky(hour, hot=True))
     d = ImageDraw.Draw(im)
     campus(d, im, t, hour, lerp(0.92, 0.76, p), False, True, hot=True)
-    hud(d, "Perşembe", fmt_h(hour), "puant")
+    hud(d, "Çarşamba", fmt_h(hour), "puant")
     # termometre
     rect(d, 450, 40, 630, 150, (15, 23, 42), r=18)
     rect(d, 478, 58, 494, 118, WHITE, r=8)
@@ -368,9 +414,72 @@ def s_hot(p, t):
         m = seg(p, 0.35, 0.6)
         text(d, X + 30, y0 + 170, f"Sıcak hafta: 658,9 TL → {lerp(658.9, 381.6, m):.1f} TL".replace(".", ","),
              28, NAVY, True)
-    caption(d, p, "Perşembe, 18:00. Hava 33 °C, elektrik en pahalı saatinde.",
+    caption(d, p, "Çarşamba, 18:00. Hava 33 °C, elektrik en pahalı saatinde.",
             "Hava tahmini sıcak günü bir gün önceden görür: depo gece fazladan doldurulur, puant "
             "saatlerde pompa durur. Sıcak haftada maliyet %42 düşer.")
+    return im
+
+
+def s_rain(p, t):
+    hour = lerp(14.5, 17.5, p)
+    raining = seg(p, 0.5, 0.65)
+    im = canvas_img(sky(hour, rain=raining))
+    d = ImageDraw.Draw(im)
+    if p < 0.5:
+        rl = lerp(0.75, 0.15, seg(p, 0.08, 0.48))
+    else:
+        rl = lerp(0.15, 0.62, seg(p, 0.62, 1.0))
+    campus(d, im, t, hour, 0.80, False, True, rain_level=rl, rain_out=p < 0.5, raining=raining)
+    hud(d, "Perşembe", fmt_h(hour), "gunduz")
+    k = seg(p, 0.06, 0.18)
+    if k > 0:
+        y0 = lerp(-240, 170, k)
+        X = 1000
+        rect(d, X, y0, X + 640, y0 + 170, WHITE, r=20, outline=c("CBD5E1"), w=2)
+        if p < 0.5:
+            text(d, X + 30, y0 + 20, "Hava tahmini: akşam şiddetli yağış", 26, INK, True)
+            text(d, X + 30, y0 + 70, "Yağmur deposu boşaltılıyor", 26, c("7E22CE"), True)
+            text(d, X + 30, y0 + 112, "→ mor boruyla WC ve sulamaya", 24, c("475569"))
+        else:
+            text(d, X + 30, y0 + 20, "Yağış başladı", 26, INK, True)
+            text(d, X + 30, y0 + 70, "Çatı suyu boş depoya doluyor", 26, c("0F766E"), True)
+            text(d, X + 30, y0 + 112, "İçme suyu deposu: değişmedi", 24, c("475569"))
+    caption(d, p, "Perşembe öğleden sonra. Tahmin akşam için yağış gösteriyor.",
+            "Yağmur deposu önceden WC ve sulamada kullanılır, gelecek yağmura yer açılır. Bu depo içme "
+            "suyundan ayrıdır: arıtılmadan içilmez, şebekeye bağlanmaz. İçme suyu deposu hiç boşaltılmaz.",
+            tag="geliştirme aşamasında")
+    return im
+
+
+def s_flood(p, t):
+    hour = lerp(2.0, 2.6, p)
+    im = canvas_img(sky(hour, rain=1.0))
+    d = ImageDraw.Draw(im)
+    flash = (0.18 < p < 0.2) or (0.66 < p < 0.68)
+    campus(d, im, t, hour, lerp(0.78, 0.74, p), p < 0.4, True, mains_ok=p < 0.52,
+           rain_level=lerp(0.62, 1.0, seg(p, 0.0, 0.3)), raining=1.0, flood=seg(p, 0.1, 0.6), flash=flash)
+    hud(d, "Cumartesi", fmt_h(hour), "gece")
+    if p > 0.3 and int(t * 2.5) % 2 == 0:
+        rect(d, 700, 40, 1220, 120, AMBER, r=16)
+        text(d, 960, 80, "SEL UYARISI · şiddetli yağış", 34, INK, True, "mm")
+    k = seg(p, 0.25, 0.35)
+    if k > 0:
+        x0 = lerp(1960, 1080, k)
+        rect(d, x0, 160, x0 + 800, 460, WHITE, r=20, outline=c("CBD5E1"), w=2)
+        text(d, x0 + 28, 176, "Sel modunda ne oluyor?", 28, INK, True)
+        rows = [("Yağmur deposu ilk yağışı tuttu", p > 0.36),
+                ("Pompa dairesine su girdi → pompa güvenle durdu", p > 0.44),
+                ("Şebeke suyunda kirlenme riski → giriş kapandı", p > 0.54),
+                ("İçme suyu rezervden, önce kritik noktalara", p > 0.64)]
+        for i, (s, on) in enumerate(rows):
+            yy = 230 + i * 54
+            ell(d, x0 + 46, yy + 18, 18, 18, GREEN if on else c("CBD5E1"))
+            text(d, x0 + 46, yy + 18, str(i + 1), 22, WHITE, True, "mm")
+            text(d, x0 + 80, yy + 4, s, 25, INK if on else GREY, on)
+    caption(d, p, "Cumartesi, 02:00. Şiddetli yağış, kampüste su baskını.",
+            "Önceden boşaltılan yağmur deposu ilk yağışı tutar, kanala giden yükü azaltır. Pompa dairesine "
+            "su girince pompa güvenle durur; şebeke suyu kirlenebilecekse giriş kapanır, su rezervden verilir.",
+            tag="geliştirme aşamasında")
     return im
 
 
@@ -434,7 +543,7 @@ def s_quake(p, t):
     mask = (order[1], order[0], order[2])           # boru dallari: yurt, revir, lab
     campus(d, im, t, hour, lerp(0.80, 0.74, seg(p, 0.35, 1)), not alarm, alarm and p > 0.38,
            mains_ok=not alarm, out_mask=mask)
-    hud(d, "Cumartesi", fmt_h(hour), "gece")
+    hud(d, "Pazar", fmt_h(hour), "gece")
     if alarm and int(t * 2.5) % 2 == 0:
         rect(d, 700, 40, 1220, 120, RED, r=16)
         text(d, 960, 80, "AFET MODU · şebeke suyu yok", 34, WHITE, True, "mm")
@@ -452,7 +561,7 @@ def s_quake(p, t):
             ell(d, x0 + 46, yy + 18, 18, 18, GREEN if on else c("CBD5E1"))
             text(d, x0 + 46, yy + 18, n, 22, WHITE, True, "mm")
             text(d, x0 + 80, yy + 4, s, 25, INK if on else GREY, on)
-    caption(d, p, "Cumartesi, 04:17. Deprem.",
+    caption(d, p, "Pazar, 04:17. Deprem.",
             "Şebeke kesilir, sistem afet moduna geçer: pompa durur, rezerv korunur. Su, bölge "
             "önceliğine göre sırayla dağıtılır; ilk sırada revir var.", tag="öncelikli dağıtım geliştirme aşamasında")
     if q > 0:
@@ -499,7 +608,7 @@ def s_results(p, t):
     if p > 0.55:
         note = ("Varsayımlar: 100 m³ depo, 400 kişi. Talep deseni gerçek kampüs verisi (BDG2, 29 yurt binası), "
                 "İstanbul ölçeğine ve 2025 sıcaklığına (Open-Meteo) göre ölçeklendi. EPDK üç zamanlı tarife. "
-                "Simülasyon sonucudur, saha ölçümü değildir.")
+                "Simülasyon sonucudur, saha ölçümü değildir. Yağış ve sel senaryoları henüz simüle edilmedi.")
         for i, ln in enumerate(wrap(d, note, 22, 1760)):
             text(d, 80, 930 + i * 32, ln, 22, c("475569"))
     return im
@@ -524,7 +633,8 @@ def s_end(p, t):
     return im
 
 
-SCENES = [(s_title, 5), (s_night, 9), (s_morning, 9), (s_hot, 11), (s_pump, 10), (s_quake, 12),
+SCENES = [(s_title, 5), (s_night, 9), (s_morning, 9), (s_hot, 11), (s_rain, 12), (s_pump, 10),
+          (s_flood, 12), (s_quake, 12),
           (s_results, 13), (s_end, 6)]
 
 
