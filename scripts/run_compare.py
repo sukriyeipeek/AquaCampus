@@ -15,6 +15,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from aquavault import bdg2                                       # noqa: E402
 from aquavault.config import SystemConfig                       # noqa: E402
 from aquavault.controllers import BaselineController, MPCController  # noqa: E402
 from aquavault.demand import PROFILES, make_demand              # noqa: E402
@@ -54,6 +55,8 @@ def main():
     ap.add_argument("--scenario", default="all")
     ap.add_argument("--profile", choices=PROFILES, default="base")
     ap.add_argument("--offline", action="store_true")
+    ap.add_argument("--demand", choices=["bdg2", "sentetik"], default="bdg2",
+                    help="talep deseni: gercek kampus yurtlari (BDG2) ya da varsayimsal desen")
     ap.add_argument("--pv-share", type=float, default=None,
                     help="PV uretiminin pompaya ayrilan payi (0-1), varsayilan config'teki deger")
     a = ap.parse_args()
@@ -67,18 +70,21 @@ def main():
     pv = cfg.building.pv_pump_share * pv_output_kwh(weather["ghi_w_m2"], cfg.building.pv_kwp,
                                                     cfg.building.pv_performance_ratio)
     profile = PROFILES[a.profile]
+    real_shape = None
+    if a.demand == "bdg2":
+        real_shape = bdg2.map_to_index(bdg2.campus_shape(bdg2.load_buildings()), weather.index)
     critical = cfg.building.n_people * cfg.building.critical_l_per_person_day / 1000 / 24
 
     print(f"hava kaynagi: {src} | rezerv: {cfg.building.reserve_m3:.1f} m3 | "
           f"pompa: {cfg.pump.kwh_per_m3:.3f} kWh/m3 | profil: {a.profile} | "
-          f"PV'nin pompaya payi: {cfg.building.pv_pump_share:.0%}")
+          f"PV'nin pompaya payi: {cfg.building.pv_pump_share:.0%} | talep deseni: {a.demand}")
 
     summary = []
     for name, sc in scenarios(weather).items():
         if a.scenario not in ("all", name):
             continue
         demand = make_demand(weather, cfg.building.n_people, cfg.building.liters_per_person_day,
-                             profile, occupancy=sc["occupancy"])
+                             profile, occupancy=sc["occupancy"], real_shape=real_shape)
         logs = {}
         for ctrl in (BaselineController(cfg), MPCController(cfg)):
             lg = run(ctrl, WeatherAwareNaive(profile), cfg, weather, demand, pv, sc["start"], WEEK,

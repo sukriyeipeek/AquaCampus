@@ -62,19 +62,27 @@ def ar1_noise(n, sigma, rho, rng):
 
 
 def make_demand(weather: pd.DataFrame, n_people: int, liters_per_person_day: float,
-                profile: DemandProfile, occupancy: pd.Series | None = None, seed: int = 42) -> pd.Series:
-    """Saatlik 'gercek' talep (m3). occupancy: 0-1 arasi doluluk carpani (tatil senaryosu icin)."""
-    rng = np.random.default_rng(seed)
-    idx = weather.index
-    hour = idx.hour.to_numpy()
-    weekend = np.asarray(idx.dayofweek >= 5)
+                profile: DemandProfile, occupancy: pd.Series | None = None, seed: int = 42,
+                real_shape: np.ndarray | None = None) -> pd.Series:
+    """Saatlik 'gercek' talep (m3). occupancy: 0-1 arasi doluluk carpani (tatil senaryosu icin).
 
+    real_shape verilirse (bdg2.map_to_index ciktisi) varsayimsal gunluk desen, hafta sonu katsayisi
+    ve sentetik gurultu yerine gercek kampus deseni kullanilir. Olcek, sicaklik ve doluluk ayni kalir.
+    """
+    idx = weather.index
     mean_m3_h = n_people * liters_per_person_day / 1000 / 24
-    shape = np.where(weekend, diurnal_shape(hour, profile, True), diurnal_shape(hour, profile, False))
-    week = np.where(weekend, profile.weekend_factor, 1.0)
     daily_temp = weather["temperature_c"].groupby(idx.date).transform("mean").to_numpy()
     occ = np.ones(len(idx)) if occupancy is None else occupancy.reindex(idx).fillna(1.0).to_numpy()
-    noise = ar1_noise(len(idx), profile.noise_sigma, profile.noise_rho, rng)
 
-    return pd.Series(mean_m3_h * shape * week * heat_factor(daily_temp, profile) * occ * noise,
+    if real_shape is not None:
+        rhythm = np.asarray(real_shape)
+    else:
+        rng = np.random.default_rng(seed)
+        hour = idx.hour.to_numpy()
+        weekend = np.asarray(idx.dayofweek >= 5)
+        shape = np.where(weekend, diurnal_shape(hour, profile, True), diurnal_shape(hour, profile, False))
+        week = np.where(weekend, profile.weekend_factor, 1.0)
+        rhythm = shape * week * ar1_noise(len(idx), profile.noise_sigma, profile.noise_rho, rng)
+
+    return pd.Series(mean_m3_h * rhythm * heat_factor(daily_temp, profile) * occ,
                      index=idx, name="demand_m3")
