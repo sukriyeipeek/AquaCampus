@@ -1,0 +1,560 @@
+"""Tanitim videosu: kampuste bir hafta uzerinden projeyi anlatan animasyon (sessiz, 1920x1080, 30 fps).
+
+Calistirma: python docs/video/make_video.py [cikti.mp4]
+Gereken: pillow, numpy, matplotlib (yalniz DejaVu fontu icin), imageio-ffmpeg.
+Sonuc sayilari scripts/run_compare.py ciktisindan (BDG2 talep deseni, gunes paneli yok) elle aktarildi.
+"""
+
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import imageio_ffmpeg
+import matplotlib
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+W, H, SS, FPS = 1920, 1080, 2, 30
+FD = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+_fonts = {}
+
+
+def font(sz, bold=False):
+    k = (sz, bold)
+    if k not in _fonts:
+        _fonts[k] = ImageFont.truetype(str(FD / ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")), int(sz * SS))
+    return _fonts[k]
+
+
+def c(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+NAVY, WATER, WATER_D = c("0F4C81"), c("38BDF8"), c("0284C7")
+INK, WHITE, GREY, LIGHT = c("1E293B"), (255, 255, 255), c("94A3B8"), c("F1F5F9")
+GREEN, AMBER, RED = c("16A34A"), c("F59E0B"), c("DC2626")
+
+
+def clamp(x, a=0.0, b=1.0):
+    return max(a, min(b, x))
+
+
+def ease(p):
+    p = clamp(p)
+    return p * p * (3 - 2 * p)
+
+
+def seg(p, a, b):
+    return ease((p - a) / (b - a))
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def mix(c1, c2, t):
+    return tuple(int(lerp(x, y, t)) for x, y in zip(c1, c2))
+
+
+def Z(*v):
+    return [x * SS for x in v]
+
+
+# ---------- cizim yardimcilari (tasarim koordinati 1920x1080) ----------
+def rect(d, x0, y0, x1, y1, fill=None, r=0, outline=None, w=0):
+    d.rounded_rectangle(Z(x0, y0, x1, y1), radius=r * SS, fill=fill, outline=outline, width=int(w * SS))
+
+
+def ell(d, cx, cy, rx, ry, fill=None, outline=None, w=0):
+    d.ellipse(Z(cx - rx, cy - ry, cx + rx, cy + ry), fill=fill, outline=outline, width=int(w * SS))
+
+
+def line(d, pts, fill, w):
+    d.line([(x * SS, y * SS) for x, y in pts], fill=fill, width=int(w * SS), joint="curve")
+
+
+def text(d, x, y, s, sz, fill=INK, bold=False, anchor="la"):
+    d.text((x * SS, y * SS), s, font=font(sz, bold), fill=fill, anchor=anchor)
+
+
+def wrap(d, s, sz, maxw, bold=False):
+    out, cur = [], ""
+    for wd in s.split():
+        t = (cur + " " + wd).strip()
+        if d.textlength(t, font=font(sz, bold)) / SS <= maxw:
+            cur = t
+        else:
+            out.append(cur)
+            cur = wd
+    out.append(cur)
+    return out
+
+
+def drop(d, cx, cy, r, fill):
+    ell(d, cx, cy, r, r, fill)
+    d.polygon([(cx * SS - r * 0.9 * SS, cy * SS - r * 0.4 * SS), (cx * SS + r * 0.9 * SS, cy * SS - r * 0.4 * SS),
+               (cx * SS, (cy - r * 2.1) * SS)], fill=fill)
+
+
+# ---------- gokyuzu ----------
+SKY = [(0, "080E26", "19234A"), (5, "141E46", "3C3C6E"), (6.5, "5A78BE", "FAB48C"), (9, "5AAAEB", "C8E6FA"),
+       (16, "50A0E6", "D2EBFA"), (18.5, "3C50A0", "FA965A"), (20.5, "14193C", "463C6E"), (24, "080E26", "19234A")]
+_sky = {}
+
+
+def sky(hour, hot=False):
+    key = (round(hour, 2), hot)
+    if key in _sky:
+        return _sky[key]
+    for (h0, t0, b0), (h1, t1, b1) in zip(SKY, SKY[1:]):
+        if h0 <= hour <= h1:
+            t = (hour - h0) / (h1 - h0)
+            top, bot = np.array(mix(c(t0), c(t1), t)), np.array(mix(c(b0), c(b1), t))
+            break
+    if hot:
+        bot = (bot * 0.6 + np.array(c("FDBA74")) * 0.4)
+    g = np.linspace(0, 1, H * SS)[:, None]
+    col = (top[None, :] * (1 - g) + bot[None, :] * g).astype(np.uint8)
+    img = np.repeat(col[:, None, :], W * SS, axis=1)
+    _sky.clear()
+    _sky[key] = img
+    return img
+
+
+def daylight(hour):
+    if 6.5 <= hour <= 18.5:
+        return 1.0
+    if 5 < hour < 6.5:
+        return (hour - 5) / 1.5
+    if 18.5 < hour < 20.5:
+        return 1 - (hour - 18.5) / 2
+    return 0.0
+
+
+# ---------- kampus ----------
+STARS = np.random.default_rng(3).uniform([0, 0], [W, 380], (70, 2))
+
+
+def person(d, x, y, col, ph):
+    ell(d, x, y - 58, 11, 11, col)
+    line(d, [(x, y - 46), (x, y - 18)], col, 6)
+    sw = math.sin(ph) * 10
+    line(d, [(x, y - 18), (x - sw, y)], col, 5)
+    line(d, [(x, y - 18), (x + sw, y)], col, 5)
+    line(d, [(x, y - 40), (x + sw * 0.8, y - 24)], col, 4)
+
+
+def pipe(d, pts, flowing, t, col=WATER, dead=False):
+    line(d, pts, c("64748B") if not dead else c("475569"), 16)
+    line(d, pts, c("CBD5E1") if not dead else c("334155"), 10)
+    if not flowing:
+        return
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        L = math.hypot(x1 - x0, y1 - y0)
+        off = (t * 160) % 40
+        s = off
+        while s < L:
+            e = min(s + 18, L)
+            line(d, [(x0 + (x1 - x0) * s / L, y0 + (y1 - y0) * s / L),
+                     (x0 + (x1 - x0) * e / L, y0 + (y1 - y0) * e / L)], col, 8)
+            s += 40
+
+
+def building(d, x0, y0, x1, y1, body, lit, cols, rows, label):
+    rect(d, x0, y0, x1, y1, body)
+    rect(d, x0 - 8, y0 - 14, x1 + 8, y0, mix(body, (0, 0, 0), 0.25))
+    win = mix(c("BFDBFE"), c("FDE68A"), lit)
+    gw, gh = (x1 - x0) / cols, (y1 - y0 - 40) / rows
+    for i in range(cols):
+        for j in range(rows):
+            if (i * 7 + j * 3) % 5 == 0 and lit > 0.5:
+                wc = mix(c("1E293B"), win, 0.25)
+            else:
+                wc = win
+            rect(d, x0 + i * gw + gw * 0.22, y0 + 20 + j * gh + gh * 0.2, x0 + (i + 1) * gw - gw * 0.22,
+                 y0 + 20 + (j + 1) * gh - gh * 0.25, wc, r=3)
+    text(d, (x0 + x1) / 2, y1 + 22, label, 24, WHITE, True, "ma")
+
+
+def campus(d, base, t, hour, level, pump_on, outflow, mains_ok=True, hot=False, people=None,
+           tank_label=True, out_mask=(True, True, True)):
+    dl = daylight(hour)
+    lit = 1 - dl
+    if dl < 0.6:
+        for i, (sx, sy) in enumerate(STARS):
+            a = (1 - dl / 0.6) * (0.5 + 0.5 * math.sin(t * 2 + i))
+            ell(d, sx, sy, 2.2, 2.2, mix(c("19234A"), WHITE, a))
+    # gunes / ay
+    if 5.5 <= hour <= 19.5:
+        a = (hour - 5.5) / 14
+        sx, sy = lerp(150, 1770, a), 420 - math.sin(a * math.pi) * 330
+        r = 70 if hot else 52
+        if hot:
+            for k in range(12):
+                ang = k * math.pi / 6 + t * 0.4
+                line(d, [(sx + math.cos(ang) * 85, sy + math.sin(ang) * 85),
+                         (sx + math.cos(ang) * 115, sy + math.sin(ang) * 115)], c("FBBF24"), 7)
+        ell(d, sx, sy, r, r, c("FDE047") if not hot else c("FB923C"))
+    else:
+        ell(d, 1380, 230, 42, 42, c("E2E8F0"))
+        ell(d, 1398, 218, 38, 38, mix(c("080E26"), c("19234A"), 0.3))
+    gcol = mix(c("1F3A1F"), c("4D7C0F") if not hot else c("A16207"), dl)
+    rect(d, 0, 800, W, H, gcol)
+    rect(d, 0, 800, W, 812, mix(gcol, (0, 0, 0), 0.2))
+    # binalar
+    building(d, 880, 360, 1190, 800, mix(c("334155"), c("94A3B8"), dl), lit, 5, 7, "Yurt")
+    building(d, 1250, 520, 1480, 800, mix(c("475569"), c("E2E8F0"), dl), lit, 3, 4, "Revir")
+    rect(d, 1343, 545, 1387, 557, RED)
+    rect(d, 1359, 529, 1371, 573, RED)
+    building(d, 1540, 460, 1860, 800, mix(c("3F3F46"), c("A1A1AA"), dl), lit, 5, 5, "Laboratuvar")
+    # borular
+    pipe(d, [(0, 770), (330, 770)], pump_on and mains_ok, t, dead=not mains_ok)
+    pipe(d, [(450, 770), (560, 770)], pump_on and mains_ok, t)
+    branches = [[(760, 785), (1035, 785), (1035, 800)], [(1035, 785), (1365, 785), (1365, 800)],
+                [(1365, 785), (1700, 785), (1700, 800)]]
+    for b, m in zip(branches, out_mask):
+        pipe(d, b, outflow and m, t)
+    if not mains_ok:
+        text(d, 60, 715, "Şebeke", 24, c("CBD5E1"), True)
+        line(d, [(140, 742), (190, 797)], RED, 9)
+        line(d, [(190, 742), (140, 797)], RED, 9)
+    else:
+        text(d, 40, 715, "Şebeke", 24, WHITE, True)
+    # pompa
+    rect(d, 330, 715, 450, 825, c("1E3A5F"), r=12)
+    ell(d, 390, 770, 36, 36, c("0F172A"))
+    ang0 = t * 9 if pump_on and mains_ok else 0.3
+    for k in range(4):
+        a = ang0 + k * math.pi / 2
+        line(d, [(390, 770), (390 + math.cos(a) * 30, 770 + math.sin(a) * 30)], WATER if pump_on else GREY, 6)
+    ell(d, 435, 728, 7, 7, GREEN if (pump_on and mains_ok) else c("64748B"))
+    text(d, 390, 840, "Pompa", 24, WHITE, True, "ma")
+    # depo
+    x0, x1, y0, y1 = 560, 760, 430, 800
+    rect(d, x0, y0, x1, y1, c("E2E8F0"))
+    fy = y1 - (y1 - y0) * level
+    wob = math.sin(t * 3) * 4
+    rect(d, x0, fy + wob, x1, y1, WATER)
+    ell(d, (x0 + x1) / 2, fy + wob, (x1 - x0) / 2, 14, c("7DD3FC"))
+    ell(d, (x0 + x1) / 2, y0, (x1 - x0) / 2, 16, c("CBD5E1"), outline=c("64748B"), w=3)
+    rect(d, x0, y0, x1, y1, None, outline=c("64748B"), w=4)
+    ry = y1 - (y1 - y0) * 0.18
+    for xx in range(x0, x1, 24):
+        line(d, [(xx, ry), (xx + 12, ry)], RED, 4)
+    text(d, x1 + 10, ry - 14, "rezerv", 20, c("FCA5A5"), True)
+    if tank_label:
+        text(d, (x0 + x1) / 2, (y0 + fy) / 2 if level < 0.85 else y0 + 40, f"%{level * 100:.0f}", 38,
+             INK if level < 0.85 else NAVY, True, "mm")
+        text(d, (x0 + x1) / 2, 360, "İçme suyu deposu · 100 m³", 22, WHITE, True, "ma")
+    for p in people or []:
+        person(d, *p)
+
+
+def hud(d, day, clock, tariff):
+    rect(d, 40, 36, 380, 150, (15, 23, 42), r=18)
+    text(d, 66, 52, day, 26, c("CBD5E1"), True)
+    text(d, 66, 84, clock, 54, WHITE, True)
+    name, price, col = {"gece": ("Gece tarifesi", "2,94", GREEN), "gunduz": ("Gündüz tarifesi", "4,38", AMBER),
+                        "puant": ("Puant tarifesi", "6,17", RED)}[tariff]
+    rect(d, 1500, 36, 1880, 150, (15, 23, 42), r=18)
+    ell(d, 1536, 72, 12, 12, col)
+    text(d, 1560, 56, name, 26, c("CBD5E1"), True)
+    text(d, 1528, 88, f"{price} TL/kWh", 46, col, True)
+
+
+def caption(d, p, title, sub, tag=None):
+    k = seg(p, 0.0, 0.08)
+    y = lerp(1100, 870, k)
+    rect(d, 50, y, 1870, y + 190, (15, 40, 80), r=22)
+    text(d, 90, y + 26, title, 40, WHITE, True)
+    for i, ln in enumerate(wrap(d, sub, 29, 1700)[:3]):
+        text(d, 90, y + 86 + i * 40, ln, 29, c("E0F2FE"))
+    if tag:
+        tw = d.textlength(tag, font=font(22, True)) / SS
+        rect(d, 1840 - tw - 30, y + 24, 1840, y + 64, AMBER, r=12)
+        text(d, 1840 - tw - 15, y + 32, tag, 22, INK, True)
+
+
+def fmt_h(h):
+    h %= 24
+    return f"{int(h):02d}:{int((h % 1) * 60):02d}"
+
+
+def canvas_img(arr=None, colr=None):
+    if arr is not None:
+        return Image.fromarray(arr.copy())
+    return Image.new("RGB", (W * SS, H * SS), colr)
+
+
+# ---------- sahneler: f(p, t) -> Image (SS olcekli) ----------
+def s_title(p, t):
+    im = canvas_img(colr=NAVY)
+    d = ImageDraw.Draw(im)
+    for i in range(6):
+        yy = 760 + i * 28 + math.sin(t * 1.5 + i) * 8
+        line(d, [(x, yy + math.sin(x / 140 + t * 2 + i) * 10) for x in range(0, W + 40, 40)],
+             mix(NAVY, WATER, 0.25 + i * 0.08), 6)
+    k = seg(p, 0.05, 0.35)
+    drop(d, 960, 300 - (1 - k) * 60, 60, mix(NAVY, WATER, k))
+    text(d, 960, 420, "AquaVault AI", 96, mix(NAVY, WHITE, seg(p, 0.15, 0.45)), True, "ma")
+    text(d, 960, 545, "Kampüs Depo, Pompa ve Kriz Yönetimi", 44, mix(NAVY, c("BAE6FD"), seg(p, 0.3, 0.6)), False, "ma")
+    text(d, 960, 640, "Bir kampüste sıradan bir hafta", 32, mix(NAVY, c("CBD5E1"), seg(p, 0.45, 0.75)), False, "ma")
+    text(d, 960, 1000, "Triocean · Water AI Hackathon 2026", 26, mix(NAVY, c("93C5FD"), seg(p, 0.5, 0.8)), True, "ma")
+    return im
+
+
+def s_night(p, t):
+    hour = lerp(2.5, 4.5, p)
+    im = canvas_img(sky(hour))
+    d = ImageDraw.Draw(im)
+    campus(d, im, t, hour, lerp(0.42, 0.86, seg(p, 0.05, 0.95)), True, False)
+    hud(d, "Salı", fmt_h(hour), "gece")
+    caption(d, p, "Salı, gece 03:00. Kampüs uyuyor, pompa çalışıyor.",
+            "Elektrik en ucuzken (gece 2,94 TL/kWh) depo doldurulur. Plan her saat, ertesi 24 saatin "
+            "talep ve hava tahminine göre yeniden kurulur.")
+    return im
+
+
+def s_morning(p, t):
+    hour = lerp(7.6, 9.0, p)
+    im = canvas_img(sky(hour))
+    d = ImageDraw.Draw(im)
+    ppl = []
+    for i, col in enumerate([c("F472B6"), c("FACC15"), c("A78BFA"), c("34D399")]):
+        x = 1900 - ((t * 120 + i * 260) % 900)
+        ppl.append((x, 905 - 60, col, t * 8 + i))
+    campus(d, im, t, hour, lerp(0.86, 0.60, p), False, True, people=None)
+    for x, y, col, ph in ppl:
+        if x > 1190:
+            person(d, x, 798, col, ph)
+    # dus: yurdun bir penceresinde Elif'in dusu
+    rect(d, 1005, 562, 1065, 600, c("FEF3C7"), r=3)
+    line(d, [(1022, 566), (1048, 566)], c("475569"), 4)
+    for k in range(6):
+        yy = 572 + ((t * 60 + k * 9) % 26)
+        line(d, [(1024 + k * 4, yy), (1024 + k * 4, yy + 4)], WATER_D, 2)
+    hud(d, "Salı", fmt_h(hour), "gunduz")
+    caption(d, p, "08:00. Elif duşa giriyor.",
+            "Sabah yoğunluğu gece doldurulan depodan karşılanır. Pompa pahalı saatte beklemede; "
+            "güvenlik katmanı depoyu deprem rezervinin altına hiç indirmez.")
+    return im
+
+
+def s_hot(p, t):
+    hour = lerp(17.6, 19.0, p)
+    im = canvas_img(sky(hour, hot=True))
+    d = ImageDraw.Draw(im)
+    campus(d, im, t, hour, lerp(0.92, 0.76, p), False, True, hot=True)
+    hud(d, "Perşembe", fmt_h(hour), "puant")
+    # termometre
+    rect(d, 450, 40, 630, 150, (15, 23, 42), r=18)
+    rect(d, 478, 58, 494, 118, WHITE, r=8)
+    rect(d, 481, 80, 491, 118, RED, r=5)
+    ell(d, 486, 124, 14, 14, RED)
+    text(d, 515, 70, "33 °C", 40, c("FDBA74"), True)
+    # karsilastirma karti
+    k = seg(p, 0.12, 0.3)
+    if k > 0:
+        y0 = lerp(-260, 170, k)
+        X = 850
+        rect(d, X, y0, X + 680, y0 + 230, WHITE, r=20, outline=c("CBD5E1"), w=2)
+        text(d, X + 30, y0 + 20, "Puant saatlerde (17–22) pompa enerjisi", 26, INK, True)
+        text(d, X + 30, y0 + 70, "Klasik kontrol", 26, c("475569"))
+        text(d, X + 650, y0 + 66, "55,6 kWh", 32, RED, True, "ra")
+        text(d, X + 30, y0 + 115, "AquaVault AI", 26, c("475569"))
+        text(d, X + 650, y0 + 111, "0 kWh", 32, GREEN, True, "ra")
+        m = seg(p, 0.35, 0.6)
+        text(d, X + 30, y0 + 170, f"Sıcak hafta: 658,9 TL → {lerp(658.9, 381.6, m):.1f} TL".replace(".", ","),
+             28, NAVY, True)
+    caption(d, p, "Perşembe, 18:00. Hava 33 °C, elektrik en pahalı saatinde.",
+            "Hava tahmini sıcak günü bir gün önceden görür: depo gece fazladan doldurulur, puant "
+            "saatlerde pompa durur. Sıcak haftada maliyet %42 düşer.")
+    return im
+
+
+SIG = np.random.default_rng(7).normal(0, 1, 6000)
+
+
+def s_pump(p, t):
+    im = canvas_img(colr=c("0B1220"))
+    d = ImageDraw.Draw(im)
+    rect(d, 60, 40, 1860, 840, c("111827"), r=24, outline=c("334155"), w=3)
+    text(d, 100, 70, "Tesis ekranı · Pompa P1", 32, WHITE, True)
+    text(d, 1820, 76, "Cuma 10:00", 28, c("94A3B8"), True, "ra")
+    # titresim grafigi
+    gx0, gy0, gx1, gy1 = 100, 150, 1180, 560
+    rect(d, gx0, gy0, gx1, gy1, c("0F172A"), r=12)
+    text(d, gx0 + 20, gy0 + 16, "Titreşim (RMS) ve motor akımı", 24, c("94A3B8"))
+    an = seg(p, 0.2, 0.55)
+    n = 400
+    off = int(t * 60)
+    pts = []
+    for i in range(n):
+        x = gx0 + 20 + (gx1 - gx0 - 40) * i / (n - 1)
+        prog = i / (n - 1)
+        amp = 30 * (1 + an * 1.8 * prog ** 2)
+        v = math.sin((i + off) * 0.25) * amp + SIG[(i + off) % 6000] * (8 + an * 30 * prog ** 2)
+        pts.append((x, (gy0 + gy1) / 2 + 20 + v))
+    line(d, pts, mix(WATER, AMBER, an), 3)
+    lim = (gy0 + gy1) / 2 + 20 - 95
+    for xx in range(gx0 + 20, gx1 - 20, 30):
+        line(d, [(xx, lim), (xx + 15, lim)], RED, 3)
+    text(d, gx0 + 20, lim - 30, "normal bant sınırı", 20, c("FCA5A5"))
+    # saglik skoru
+    score = lerp(94, 58, seg(p, 0.25, 0.6))
+    cx, cy, r = 1500, 360, 180
+    col = GREEN if score > 80 else (AMBER if score > 65 else RED)
+    d.arc(Z(cx - r, cy - r, cx + r, cy + r), 135, 405, fill=c("1F2937"), width=28 * SS)
+    d.arc(Z(cx - r, cy - r, cx + r, cy + r), 135, 135 + 270 * score / 100, fill=col, width=28 * SS)
+    text(d, cx, cy - 20, f"{score:.0f}", 96, WHITE, True, "mm")
+    text(d, cx, cy + 70, "sağlık skoru", 26, c("94A3B8"), False, "mm")
+    # uyari
+    k = seg(p, 0.6, 0.72)
+    if k > 0:
+        y0 = lerp(860, 600, k)
+        rect(d, 100, y0, 1820, y0 + 200, c("422006"), r=18, outline=AMBER, w=3)
+        text(d, 140, y0 + 26, "Erken uyarı: titreşim normal bandın dışına çıkıyor", 32, c("FDE68A"), True)
+        text(d, 140, y0 + 84, "Plan güncellendi → yük yedek pompa P2'ye kaydırıldı", 28, WHITE)
+        text(d, 140, y0 + 128, "Bakım talebi açıldı · su kesintisi yok", 28, WHITE)
+    caption(d, p, "Cuma, 10:00. Tesis sorumlusunun ekranında bir uyarı.",
+            "Pompa sensör verisindeki anomali, arıza su kesintisine dönüşmeden yakalanır. Sağlık skoru "
+            "ayrı bir alarm değil, planın kısıtıdır.", tag="geliştirme aşamasında")
+    return im
+
+
+def s_quake(p, t):
+    hour = lerp(4.28, 4.6, p)
+    im = canvas_img(sky(hour))
+    d = ImageDraw.Draw(im)
+    q = seg(p, 0.02, 0.06) * (1 - seg(p, 0.14, 0.2))
+    alarm = p > 0.1
+    order = [p > 0.38, p > 0.5, p > 0.62]          # yurt, revir, lab sirasi asagida ayarlanir
+    mask = (order[1], order[0], order[2])           # boru dallari: yurt, revir, lab
+    campus(d, im, t, hour, lerp(0.80, 0.74, seg(p, 0.35, 1)), not alarm, alarm and p > 0.38,
+           mains_ok=not alarm, out_mask=mask)
+    hud(d, "Cumartesi", fmt_h(hour), "gece")
+    if alarm and int(t * 2.5) % 2 == 0:
+        rect(d, 700, 40, 1220, 120, RED, r=16)
+        text(d, 960, 80, "AFET MODU · şebeke suyu yok", 34, WHITE, True, "mm")
+    k = seg(p, 0.25, 0.38)
+    if k > 0:
+        x0 = lerp(1960, 1160, k)  # kart
+        rect(d, x0, 170, x0 + 720, 470, WHITE, r=20, outline=c("CBD5E1"), w=2)
+        text(d, x0 + 28, 186, "Rezerv dağıtım önceliği", 28, INK, True)
+        rows = [("1", "Revir · içme ve tıbbi kullanım", p > 0.38),
+                ("2", "Yurt · içme ve yemek suyu", p > 0.5),
+                ("3", "Laboratuvar · güvenlik duşu", p > 0.62),
+                ("4", "WC ve temizlik · yağmur suyu deposundan", p > 0.74)]
+        for i, (n, s, on) in enumerate(rows):
+            yy = 240 + i * 54
+            ell(d, x0 + 46, yy + 18, 18, 18, GREEN if on else c("CBD5E1"))
+            text(d, x0 + 46, yy + 18, n, 22, WHITE, True, "mm")
+            text(d, x0 + 80, yy + 4, s, 25, INK if on else GREY, on)
+    caption(d, p, "Cumartesi, 04:17. Deprem.",
+            "Şebeke kesilir, sistem afet moduna geçer: pompa durur, rezerv korunur. Su, bölge "
+            "önceliğine göre sırayla dağıtılır; ilk sırada revir var.", tag="öncelikli dağıtım geliştirme aşamasında")
+    if q > 0:
+        dx, dy = (math.sin(t * 70) * 14 * q, math.cos(t * 53) * 10 * q)
+        im = Image.fromarray(np.roll(np.roll(np.asarray(im), int(dy * SS), 0), int(dx * SS), 1))
+    return im
+
+
+RESULTS = [("Normal hafta", 457.9, 338.1), ("Sıcak hafta", 658.9, 381.6), ("Tatil haftası", 114.6, 62.4),
+           ("Deprem haftası", 284.2, 200.6)]
+
+
+def s_results(p, t):
+    im = canvas_img(colr=LIGHT)
+    d = ImageDraw.Draw(im)
+    text(d, 80, 60, "Bir haftalık simülasyon: klasik kontrol ve AquaVault AI", 44, NAVY, True)
+    text(d, 80, 125, "Haftalık pompalama maliyeti (TL), güneş paneli yok", 28, c("475569"))
+    bx0, by1, bh = 120, 760, 520
+    vmax = 700
+    g = seg(p, 0.05, 0.45)
+    for i, (name, a, b) in enumerate(RESULTS):
+        x = bx0 + i * 250
+        ha, hb = bh * a / vmax * g, bh * b / vmax * g
+        rect(d, x, by1 - ha, x + 90, by1, c("94A3B8"), r=6)
+        rect(d, x + 100, by1 - hb, x + 190, by1, WATER_D, r=6)
+        if g > 0.95:
+            text(d, x + 45, by1 - ha - 34, f"{a:.0f}", 24, c("475569"), True, "ma")
+            text(d, x + 145, by1 - hb - 34, f"{b:.0f}", 24, WATER_D, True, "ma")
+            text(d, x + 95, by1 - ha - 80, f"−%{(1 - b / a) * 100:.0f}", 30, GREEN, True, "ma")
+        text(d, x + 95, by1 + 16, name, 24, INK, True, "ma")
+    line(d, [(100, by1), (1110, by1)], c("64748B"), 3)
+    rect(d, 120, 830, 150, 856, c("94A3B8"), r=4)
+    text(d, 162, 830, "Klasik (sabit eşik)", 24, INK)
+    rect(d, 440, 830, 470, 856, WATER_D, r=4)
+    text(d, 482, 830, "AquaVault AI", 24, INK)
+    k = seg(p, 0.4, 0.6)
+    if k > 0:
+        rect(d, 1220, 200, 1840, 640, WHITE, r=24, outline=c("CBD5E1"), w=2)
+        text(d, 1530, 240, "Tek gösterge", 30, c("475569"), True, "ma")
+        text(d, 1530, 310, "0,88 → 0,64", 92, mix(WHITE, NAVY, k), True, "ma")
+        text(d, 1530, 430, "TL / m³ pompalanan su", 32, NAVY, True, "ma")
+        text(d, 1530, 500, "normal hafta, aynı rezerv güvencesiyle", 26, c("475569"), False, "ma")
+        text(d, 1530, 560, "rezerv ihlali: 0 · karşılanmayan talep: 0", 26, GREEN, True, "ma")
+    if p > 0.55:
+        note = ("Varsayımlar: 100 m³ depo, 400 kişi. Talep deseni gerçek kampüs verisi (BDG2, 29 yurt binası), "
+                "İstanbul ölçeğine ve 2025 sıcaklığına (Open-Meteo) göre ölçeklendi. EPDK üç zamanlı tarife. "
+                "Simülasyon sonucudur, saha ölçümü değildir.")
+        for i, ln in enumerate(wrap(d, note, 22, 1760)):
+            text(d, 80, 930 + i * 32, ln, 22, c("475569"))
+    return im
+
+
+def s_end(p, t):
+    im = s_title(1.0, t)
+    d = ImageDraw.Draw(im)
+    rect(d, 0, 0, W, H, NAVY)
+    for i in range(6):
+        yy = 800 + i * 28 + math.sin(t * 1.5 + i) * 8
+        line(d, [(x, yy + math.sin(x / 140 + t * 2 + i) * 10) for x in range(0, W + 40, 40)],
+             mix(NAVY, WATER, 0.25 + i * 0.08), 6)
+    k = seg(p, 0.05, 0.4)
+    text(d, 960, 230, "Depo bir enerji bataryası, rezerv bir güvence.", 46, mix(NAVY, WHITE, k), True, "ma")
+    text(d, 960, 310, "Üç işlev, tek karar motoru: depo planı, pompa sağlığı, kriz dağıtımı.", 32,
+         mix(NAVY, c("BAE6FD"), k), False, "ma")
+    k2 = seg(p, 0.3, 0.6)
+    text(d, 960, 470, "Triocean", 64, mix(NAVY, WHITE, k2), True, "ma")
+    text(d, 960, 570, "Betül Aladağ  ·  Eda Güneş  ·  Şükriye İpek", 36, mix(NAVY, c("E0F2FE"), k2), False, "ma")
+    text(d, 960, 660, "Water AI Hackathon 2026", 28, mix(NAVY, c("93C5FD"), k2), True, "ma")
+    return im
+
+
+SCENES = [(s_title, 5), (s_night, 9), (s_morning, 9), (s_hot, 11), (s_pump, 10), (s_quake, 12),
+          (s_results, 13), (s_end, 6)]
+
+
+def main(out):
+    exe = imageio_ffmpeg.get_ffmpeg_exe()
+    proc = subprocess.Popen([exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                             "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264",
+                             "-pix_fmt", "yuv420p", "-crf", "19", "-preset", "medium",
+                             "-movflags", "+faststart", str(out)], stdin=subprocess.PIPE)
+    T = 0.0
+    for fn, dur in SCENES:
+        n = int(dur * FPS)
+        for i in range(n):
+            p = i / (n - 1)
+            im = fn(p, T).reduce(SS)
+            fade = min(1.0, i / 12, (n - 1 - i) / 12)
+            if fade < 1:
+                im = Image.blend(Image.new("RGB", im.size, (0, 0, 0)), im, max(fade, 0))
+            proc.stdin.write(im.tobytes())
+            T += 1 / FPS
+        print(f"{fn.__name__} tamam", flush=True)
+    proc.stdin.close()
+    proc.wait()
+    print("yazildi:", out)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--still":
+        names = {f.__name__: f for f, _ in SCENES}
+        fn, p = names[sys.argv[2]], float(sys.argv[3])
+        fn(p, 3.0).reduce(SS).save(sys.argv[4])
+    else:
+        main(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("aquavault_tanitim.mp4"))
