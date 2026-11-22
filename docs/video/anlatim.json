@@ -1,0 +1,12 @@
+{
+  "s_title": "Bir kampüste bir hafta. Depo, pompa ve kriz yönetimini tek bir yapay zekâ planında topluyoruz.",
+  "s_night": "Salı gecesi, saat üç. Kampüs uyurken elektrik en ucuz saatinde. Sistem ertesi günün su talebini ve hava tahminini hesaplar, içme suyu deposunu şimdi doldurur.",
+  "s_morning": "Sabah sekiz. Elif duşa giriyor. Su, gece doldurulan depodan geliyor. Pompa pahalı saatte bekliyor; güvenlik katmanı ise depoyu deprem rezervinin altına asla indirmiyor.",
+  "s_hot": "Çarşamba. Hava otuz üç derece ve akşam puant tarifesi başladı. Tahmin sıcak günü önceden gördüğü için depo gece fazladan dolduruldu. Klasik sistem bu saatlerde pompayı çalıştırırken bizim sistem bekliyor. Sıcak haftada maliyet yüzde kırk iki düşüyor.",
+  "s_rain": "Perşembe. Tahmin akşam için şiddetli yağış gösteriyor. Yağmur suyu deposu, içme suyundan tamamen ayrı bir depo; arıtılmadan içilmez ve şebekeye bağlanmaz. Sistem bu suyu önce tuvalet ve sulamada kullanır. Yetmezse tahliye vanasını açar ve depoyu kanala kontrollü olarak boşaltır. Yağmur başlayınca çatıdan gelen su bu boş depoya dolar.",
+  "s_pump": "Cuma sabahı, tesis sorumlusunun ekranında bir uyarı. Pompanın titreşimi normal bandın dışına çıkıyor. Sistem arızayı su kesilmeden yakalar, yükü yedek pompaya kaydırır ve bakım talebi açar.",
+  "s_flood": "Cumartesi gecesi, şiddetli yağış. Önceden boşaltılan yağmur deposu ilk yağışı tutar. Depo dolunca fazla su taşma borusundan kanala akar. Sokaktaki kanal taşarsa, çek valf kirli suyun depoya geri dönmesini engeller. Pompa dairesine su girince pompa güvenle durur. Şebeke suyu kirlenebileceği için giriş kapanır ve kampüs, içme suyu rezervinden beslenir.",
+  "s_quake": "Pazar, sabaha karşı deprem. Şebeke kesilir ve sistem afet moduna geçer. Pompa durur, rezerv korunur ve su öncelik sırasıyla dağıtılır: önce revir, sonra yurt, sonra laboratuvar. Tuvalet ve temizlik için yağmur suyu deposu kullanılır.",
+  "s_results": "Gerçek bir kampüsün tüketim deseniyle yaptığımız bir haftalık simülasyonda, maliyet senaryoya göre yüzde yirmi altı ile yüzde kırk altı arasında düşüyor. Pompalanan her metreküp suyun maliyeti seksen sekiz kuruştan altmış dört kuruşa iniyor. Rezerv hiçbir senaryoda ihlal edilmiyor.",
+  "s_end": "Depo bir enerji bataryası, rezerv bir güvence. Üç işlev, tek karar motoru."
+}

@@ -206,7 +206,7 @@ def tank_shape(d, x0, y0, x1, y1, level, t, body, water, top, label_sz):
 
 def campus(d, base, t, hour, level, pump_on, outflow, mains_ok=True, hot=False, people=None,
            tank_label=True, out_mask=(True, True, True), rain_level=0.7, rain_out=False, raining=0.0,
-           flood=0.0, flash=False):
+           flood=0.0, flash=False, release=False, overflow=False):
     dl = daylight(hour) * (1 - 0.45 * raining)
     lit = 1 - dl
     if dl < 0.6 and raining < 0.3:
@@ -244,6 +244,13 @@ def campus(d, base, t, hour, level, pump_on, outflow, mains_ok=True, hot=False, 
     rect(d, 1368, 545, 1412, 557, RED)
     rect(d, 1384, 529, 1396, 573, RED)
     building(d, LAB, mix(c("3F3F46"), c("A1A1AA"), dl), lit, 5, 5)
+    # yagmur deposu -> kanal: ustte pasif tasma borusu, altta tahliye vanasi, en altta cek valf
+    teal = c("5EEAD4")
+    pipe(d, [(920, 618), (945, 618), (945, 745)], overflow, t, col=teal)
+    pipe(d, [(920, 745), (945, 745), (945, 800)], overflow or release, t, col=teal)
+    rect(d, 928, 798, 962, 810, c("1F2937"))
+    for gx in (934, 941, 948, 955):
+        line(d, [(gx, 799), (gx, 809)], c("6B7280"), 2)
     # icme suyu borulari
     pipe(d, [(0, 770), (330, 770)], pump_on and mains_ok, t, dead=not mains_ok)
     pipe(d, [(450, 770), (560, 770)], pump_on and mains_ok, t)
@@ -256,6 +263,13 @@ def campus(d, base, t, hour, level, pump_on, outflow, mains_ok=True, hot=False, 
     line(d, [(RT[2] - 15, RT[3]), (RT[2] - 15, 800)], c("475569"), 6)
     pipe(d, [(855, RT[3]), (855, 822), (TRUNK[3] + 40, 822)], rain_out, t, tone=PURPLE)
     tank_shape(d, *RT, rain_level, t, c("ECFDF5"), c("5EEAD4"), c("99F6E4"), 24)
+    vc = GREEN if release else RED            # tahliye vanasi (kelebek simgesi)
+    d.polygon([Z(924, 735)[0], Z(924, 735)[1], Z(924, 755)[0], Z(924, 755)[1], Z(936, 745)[0], Z(936, 745)[1]],
+              fill=vc)
+    d.polygon([Z(948, 735)[0], Z(948, 735)[1], Z(948, 755)[0], Z(948, 755)[1], Z(936, 745)[0], Z(936, 745)[1]],
+              fill=vc)
+    ell(d, 945, 776, 9, 9, WHITE, outline=c("1F2937"), w=2)   # cek valf
+    d.polygon([(939 * SS, 772 * SS), (951 * SS, 772 * SS), (945 * SS, 781 * SS)], fill=c("1F2937"))
     text(d, 822, 548, "Yağmur suyu", 17, WHITE, True, "ma")
     rect(d, 784, 568, 860, 592, c("7E22CE"), r=8)
     text(d, 822, 571, "içilmez", 17, WHITE, True, "ma")
@@ -321,6 +335,13 @@ def caption(d, p, title, sub, tag=None):
         tw = d.textlength(tag, font=font(22, True)) / SS
         rect(d, 1840 - tw - 30, y + 24, 1840, y + 64, AMBER, r=12)
         text(d, 1840 - tw - 15, y + 32, tag, 22, INK, True)
+
+
+def chip(d, x, y, s, col=c("0F172A")):
+    tw = d.textlength(s, font=font(17, True)) / SS
+    rect(d, x, y, x + tw + 20, y + 28, col, r=8)
+    text(d, x + 10, y + 4, s, 17, WHITE, True)
+    line(d, [(x, y + 14), (x - 10, y + 14)], col, 3)
 
 
 def fmt_h(h):
@@ -430,7 +451,11 @@ def s_rain(p, t):
         rl = lerp(0.75, 0.15, seg(p, 0.08, 0.48))
     else:
         rl = lerp(0.15, 0.62, seg(p, 0.62, 1.0))
-    campus(d, im, t, hour, 0.80, False, True, rain_level=rl, rain_out=p < 0.5, raining=raining)
+    campus(d, im, t, hour, 0.80, False, True, rain_level=rl, rain_out=p < 0.5, raining=raining,
+           release=0.25 < p < 0.48)
+    if 0.2 < p < 0.55:
+        chip(d, 968, 731, "tahliye vanası · " + ("açık" if 0.25 < p < 0.48 else "kapalı"),
+             GREEN if 0.25 < p < 0.48 else RED)
     hud(d, "Perşembe", fmt_h(hour), "gunduz")
     k = seg(p, 0.06, 0.18)
     if k > 0:
@@ -440,7 +465,7 @@ def s_rain(p, t):
         if p < 0.6:
             text(d, X + 30, y0 + 20, "Hava tahmini: akşam şiddetli yağış", 26, INK, True)
             text(d, X + 30, y0 + 70, "Yağmur deposu boşaltılıyor", 26, c("7E22CE"), True)
-            text(d, X + 30, y0 + 112, "→ mor boruyla WC ve sulamaya", 24, c("475569"))
+            text(d, X + 30, y0 + 112, "→ WC ve sulama; gerekirse vana açılır → kanal", 24, c("475569"))
         else:
             text(d, X + 30, y0 + 20, "Yağış başladı", 26, INK, True)
             text(d, X + 30, y0 + 70, "Çatı suyu boş depoya doluyor", 26, c("0F766E"), True)
@@ -457,8 +482,12 @@ def s_flood(p, t):
     im = canvas_img(sky(hour, rain=1.0))
     d = ImageDraw.Draw(im)
     flash = (0.18 < p < 0.2) or (0.66 < p < 0.68)
-    campus(d, im, t, hour, lerp(0.78, 0.74, p), p < 0.4, True, mains_ok=p < 0.52,
-           rain_level=lerp(0.62, 1.0, seg(p, 0.0, 0.3)), raining=1.0, flood=seg(p, 0.1, 0.6), flash=flash)
+    campus(d, im, t, hour, lerp(0.78, 0.74, p), p < 0.5, True, mains_ok=p < 0.62,
+           rain_level=lerp(0.62, 1.0, seg(p, 0.0, 0.3)), raining=1.0, flood=seg(p, 0.1, 0.6), flash=flash,
+           overflow=p > 0.3)
+    if p > 0.3:
+        chip(d, 968, 604, "taşma borusu → kanal")
+        chip(d, 968, 762, "çek valf: geri akış yok")
     hud(d, "Cumartesi", fmt_h(hour), "gece")
     if p > 0.3 and int(t * 2.5) % 2 == 0:
         rect(d, 700, 40, 1220, 120, AMBER, r=16)
@@ -466,20 +495,21 @@ def s_flood(p, t):
     k = seg(p, 0.25, 0.35)
     if k > 0:
         x0 = lerp(1960, 1080, k)
-        rect(d, x0, 160, x0 + 800, 460, WHITE, r=20, outline=c("CBD5E1"), w=2)
+        rect(d, x0, 160, x0 + 800, 514, WHITE, r=20, outline=c("CBD5E1"), w=2)
         text(d, x0 + 28, 176, "Sel modunda ne oluyor?", 28, INK, True)
-        rows = [("Yağmur deposu ilk yağışı tuttu", p > 0.36),
-                ("Pompa dairesine su girdi → pompa güvenle durdu", p > 0.44),
-                ("Şebeke suyunda kirlenme riski → giriş kapandı", p > 0.54),
-                ("İçme suyu rezervden, önce kritik noktalara", p > 0.64)]
+        rows = [("Yağmur deposu ilk yağışı tuttu, sonra doldu", p > 0.32),
+                ("Taşma borusu → kanal; çek valf geri akışı keser", p > 0.42),
+                ("Pompa dairesine su girdi → pompa güvenle durdu", p > 0.52),
+                ("Şebeke suyunda kirlenme riski → giriş kapandı", p > 0.62),
+                ("İçme suyu rezervden, önce kritik noktalara", p > 0.72)]
         for i, (s, on) in enumerate(rows):
             yy = 230 + i * 54
             ell(d, x0 + 46, yy + 18, 18, 18, GREEN if on else c("CBD5E1"))
             text(d, x0 + 46, yy + 18, str(i + 1), 22, WHITE, True, "mm")
             text(d, x0 + 80, yy + 4, s, 25, INK if on else GREY, on)
     caption(d, p, "Cumartesi, 02:00. Şiddetli yağış, kampüste su baskını.",
-            "Önceden boşaltılan yağmur deposu ilk yağışı tutar, kanala giden yükü azaltır. Pompa dairesine "
-            "su girince pompa güvenle durur; şebeke suyu kirlenebilecekse giriş kapanır, su rezervden verilir.",
+            "Yağmur deposu ilk yağışı tutar; dolunca fazlası taşma borusundan kanala gider, çek valf geri akışı "
+            "keser. Pompa dairesine su girince pompa durur; şebeke kirlenebileceği için giriş kapanır, su rezervden verilir.",
             tag="geliştirme aşamasında")
     return im
 
@@ -639,14 +669,66 @@ SCENES = [(s_title, 5), (s_night, 9), (s_morning, 9), (s_hot, 11), (s_rain, 12),
           (s_results, 13), (s_end, 6)]
 
 
+AUDIO_DIR = Path(__file__).resolve().parent / "ses"
+LEAD, TAIL = 0.6, 1.0
+
+
+def read_wav(path):
+    import wave
+    with wave.open(str(path)) as w:
+        sr, n = w.getframerate(), w.getnframes()
+        x = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768
+        if w.getnchannels() == 2:
+            x = x.reshape(-1, 2).mean(axis=1)
+    return x, sr
+
+
+def plan():
+    out = []
+    for fn, base in SCENES:
+        f = AUDIO_DIR / f"{fn.__name__}.wav"
+        clip = read_wav(f) if f.exists() else None
+        dur = base if clip is None else max(base, len(clip[0]) / clip[1] + LEAD + TAIL)
+        out.append((fn, dur, clip))
+    return out
+
+
+def write_track(scenes, path):
+    import wave
+    sr = next((cl[1] for _, _, cl in scenes if cl is not None), None)
+    if sr is None:
+        return False
+    total = sum(int(dur * FPS) for _, dur, _ in scenes) / FPS
+    track = np.zeros(int(total * sr) + sr, dtype=np.float32)
+    t0 = 0.0
+    for _, dur, cl in scenes:
+        if cl is not None:
+            i = int((t0 + LEAD) * sr)
+            track[i:i + len(cl[0])] += cl[0]
+        t0 += int(dur * FPS) / FPS
+    pcm = (np.clip(track, -1, 1) * 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(pcm.tobytes())
+    return True
+
+
 def main(out):
     exe = imageio_ffmpeg.get_ffmpeg_exe()
-    proc = subprocess.Popen([exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
-                             "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264",
-                             "-pix_fmt", "yuv420p", "-crf", "19", "-preset", "medium",
-                             "-movflags", "+faststart", str(out)], stdin=subprocess.PIPE)
+    scenes = plan()
+    track = out.with_suffix(".anlatim.wav")
+    has_audio = write_track(scenes, track)
+    cmd = [exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+           "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-"]
+    if has_audio:
+        cmd += ["-i", str(track), "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "160k", "-shortest"]
+    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "19", "-preset", "medium",
+            "-movflags", "+faststart", str(out)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     T = 0.0
-    for fn, dur in SCENES:
+    for fn, dur, _ in scenes:
         n = int(dur * FPS)
         for i in range(n):
             p = i / (n - 1)
@@ -656,9 +738,11 @@ def main(out):
                 im = Image.blend(Image.new("RGB", im.size, (0, 0, 0)), im, max(fade, 0))
             proc.stdin.write(im.tobytes())
             T += 1 / FPS
-        print(f"{fn.__name__} tamam", flush=True)
+        print(f"{fn.__name__} tamam ({dur:.1f} sn)", flush=True)
     proc.stdin.close()
     proc.wait()
+    if has_audio:
+        track.unlink()
     print("yazildi:", out)
 
 
